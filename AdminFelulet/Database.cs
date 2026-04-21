@@ -10,7 +10,7 @@ namespace AdminFelulet
 {
     internal class Database
     {
-        private static string connectionString = "server=localhost;database=bookclubbackend;uid=root;pwd=;";
+        private static string connectionString = "server=localhost;database=adatok;uid=root;pwd=;";
 
         public static MySqlConnection GetConnection()
         {

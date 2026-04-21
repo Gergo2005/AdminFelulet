@@ -1,6 +1,8 @@
 ﻿using MySql.Data.MySqlClient;
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Linq;
 using System.Windows;
 using System.Windows.Threading;
 
@@ -8,46 +10,53 @@ namespace AdminFelulet
 {
     public partial class MainWindow : Window
     {
-        private List<Order> pendingOrders = new List<Order>();
+        private ObservableCollection<Order> allOrders = new ObservableCollection<Order>();
         private Order selectedOrder = null;
+        private ObservableCollection<User> users = new ObservableCollection<User>();
         private DispatcherTimer autoRefreshTimer;
 
         public MainWindow()
         {
             InitializeComponent();
-            LoadPendingOrders();
+            LoadAllOrders();
+            LoadUsers();
             SetupAutoRefresh();
         }
 
         private void SetupAutoRefresh()
         {
             autoRefreshTimer = new DispatcherTimer();
-            autoRefreshTimer.Interval = TimeSpan.FromSeconds(10); // 10 másodpercenként frissít
-            autoRefreshTimer.Tick += (s, e) => LoadPendingOrders();
+            autoRefreshTimer.Interval = TimeSpan.FromSeconds(10);
+            autoRefreshTimer.Tick += (s, e) =>
+            {
+                LoadAllOrders();
+                LoadUsers();
+            };
             autoRefreshTimer.Start();
         }
 
-        private void LoadPendingOrders()
+        // --- Rendelések ---
+        private void LoadAllOrders()
         {
             try
             {
-                pendingOrders.Clear();
+                allOrders.Clear();
 
                 using (var connection = Database.GetConnection())
                 {
+                    // MÓDOSÍTVA: minden rendelést lekérünk, nem csak PENDING
                     string query = @"
                         SELECT o.id, o.userId, u.username, o.productName, o.productPrice, o.status, o.createdAt
                         FROM `order` o
                         JOIN user u ON o.userId = u.id
-                        WHERE o.status = 'PENDING'
-                        ORDER BY o.createdAt ASC";
+                        ORDER BY o.createdAt DESC";
 
                     using (var cmd = new MySqlCommand(query, connection))
                     using (var reader = cmd.ExecuteReader())
                     {
                         while (reader.Read())
                         {
-                            pendingOrders.Add(new Order
+                            allOrders.Add(new Order
                             {
                                 Id = reader.GetInt32("id"),
                                 UserId = reader.GetInt32("userId"),
@@ -63,12 +72,10 @@ namespace AdminFelulet
 
                 OrdersDataGrid.Dispatcher.Invoke(() =>
                 {
-                    OrdersDataGrid.ItemsSource = null;
-                    OrdersDataGrid.ItemsSource = pendingOrders;
-
-                    if (pendingOrders.Count == 0)
+                    OrdersDataGrid.ItemsSource = allOrders;
+                    if (allOrders.Count == 0)
                     {
-                        SelectedOrderInfo.Text = "Nincs függőben lévő rendelés";
+                        SelectedOrderInfo.Text = "Nincsenek rendelések";
                     }
                 });
             }
@@ -79,6 +86,37 @@ namespace AdminFelulet
             }
         }
 
+        private void OrdersDataGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+        {
+            selectedOrder = OrdersDataGrid.SelectedItem as Order;
+
+            if (selectedOrder != null)
+            {
+                SelectedOrderInfo.Text = $"Kiválasztva: {selectedOrder.Username} - {selectedOrder.ProductName} ({selectedOrder.ProductPrice} Ft) - Státusz: {selectedOrder.Status}";
+                // Az Elfogadás/Elutasítás gombok csak PENDING esetén aktívak
+                AcceptButton.IsEnabled = selectedOrder.Status == "PENDING";
+                RejectButton.IsEnabled = selectedOrder.Status == "PENDING";
+            }
+            else
+            {
+                SelectedOrderInfo.Text = "Nincs kiválasztott rendelés";
+                AcceptButton.IsEnabled = false;
+                RejectButton.IsEnabled = false;
+            }
+        }
+
+        private void AcceptButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (selectedOrder == null || selectedOrder.Status != "PENDING") return;
+            UpdateOrderStatus(selectedOrder.Id, "COMPLETED");
+        }
+
+        private void RejectButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (selectedOrder == null || selectedOrder.Status != "PENDING") return;
+            UpdateOrderStatus(selectedOrder.Id, "CANCELLED");
+        }
+
         private void UpdateOrderStatus(int orderId, string newStatus)
         {
             try
@@ -86,7 +124,6 @@ namespace AdminFelulet
                 using (var connection = Database.GetConnection())
                 {
                     string query = "UPDATE `order` SET status = @status WHERE id = @id";
-
                     using (var cmd = new MySqlCommand(query, connection))
                     {
                         cmd.Parameters.AddWithValue("@status", newStatus);
@@ -95,8 +132,8 @@ namespace AdminFelulet
                     }
                 }
 
-                // Sikeres frissítés után újratöltjük a listát
-                LoadPendingOrders();
+                // Frissítjük a listát, a módosított rendelés benne marad
+                LoadAllOrders();
                 selectedOrder = null;
                 AcceptButton.IsEnabled = false;
                 RejectButton.IsEnabled = false;
@@ -112,69 +149,76 @@ namespace AdminFelulet
             }
         }
 
-        private void OrdersDataGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+        private void RefreshOrders_Click(object sender, RoutedEventArgs e) => LoadAllOrders();
+
+        // --- Felhasználók ---
+        private void LoadUsers()
         {
-            selectedOrder = OrdersDataGrid.SelectedItem as Order;
-
-            if (selectedOrder != null)
+            try
             {
-                SelectedOrderInfo.Text = $"Kiválasztva: {selectedOrder.Username} - {selectedOrder.ProductName} ({selectedOrder.ProductPrice} Ft)";
-                AcceptButton.IsEnabled = true;
-                RejectButton.IsEnabled = true;
+                users.Clear();
+                using (var connection = Database.GetConnection())
+                {
+                    string query = "SELECT id, username, status, createdAt FROM user ORDER BY id";
+                    using (var cmd = new MySqlCommand(query, connection))
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        while (reader.Read())
+                        {
+                            var user = new User
+                            {
+                                Id = reader.GetInt32("id"),
+                                Username = reader.GetString("username"),
+                                Status = reader.GetString("status"),
+                                CreatedAt = reader.GetDateTime("createdAt")
+                            };
+                            user.BanButtonText = user.Status == "BANNED" ? "Feloldás" : "Tiltás";
+                            user.BanButtonColor = user.Status == "BANNED" ? "#27ae60" : "#e74c3c";
+                            users.Add(user);
+                        }
+                    }
+                }
+                UsersDataGrid.ItemsSource = users;
             }
-            else
+            catch (Exception ex)
             {
-                SelectedOrderInfo.Text = "Nincs kiválasztott rendelés";
-                AcceptButton.IsEnabled = false;
-                RejectButton.IsEnabled = false;
-            }
-        }
-
-        private void AcceptButton_Click(object sender, RoutedEventArgs e)
-        {
-            if (selectedOrder == null) return;
-
-            var result = MessageBox.Show(
-                $"Biztosan elfogadod {selectedOrder.Username} rendelését?\n\n" +
-                $"Termék: {selectedOrder.ProductName}\n" +
-                $"Ár: {selectedOrder.ProductPrice} Ft",
-                "Rendelés elfogadása",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Question);
-
-            if (result == MessageBoxResult.Yes)
-            {
-                UpdateOrderStatus(selectedOrder.Id, "COMPLETED");
-            }
-        }
-
-        private void RejectButton_Click(object sender, RoutedEventArgs e)
-        {
-            if (selectedOrder == null) return;
-
-            var result = MessageBox.Show(
-                $"Biztosan elutasítod {selectedOrder.Username} rendelését?\n\n" +
-                $"Termék: {selectedOrder.ProductName}\n" +
-                $"Ár: {selectedOrder.ProductPrice} Ft",
-                "Rendelés elutasítása",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
-
-            if (result == MessageBoxResult.Yes)
-            {
-                UpdateOrderStatus(selectedOrder.Id, "CANCELLED");
+                MessageBox.Show($"Hiba a felhasználók betöltésekor: {ex.Message}");
             }
         }
 
-        private void RefreshButton_Click(object sender, RoutedEventArgs e)
+        private void RefreshUsers_Click(object sender, RoutedEventArgs e) => LoadUsers();
+
+        private void ToggleBanButton_Click(object sender, RoutedEventArgs e)
         {
-            LoadPendingOrders();
+            var button = sender as FrameworkElement;
+            if (button == null) return;
+            int userId = (int)button.Tag;
+            var user = users.FirstOrDefault(u => u.Id == userId);
+            if (user == null) return;
+
+            string newStatus = user.Status == "BANNED" ? "ACTIVE" : "BANNED";
+            try
+            {
+                using (var connection = Database.GetConnection())
+                {
+                    string query = "UPDATE user SET status = @status WHERE id = @id";
+                    using (var cmd = new MySqlCommand(query, connection))
+                    {
+                        cmd.Parameters.AddWithValue("@status", newStatus);
+                        cmd.Parameters.AddWithValue("@id", userId);
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+                LoadUsers();
+                MessageBox.Show($"Felhasználó státusza módosítva: {newStatus}");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Hiba a státusz módosításakor: {ex.Message}");
+            }
         }
 
-        private void ExitButton_Click(object sender, RoutedEventArgs e)
-        {
-            Close();
-        }
+        private void ExitButton_Click(object sender, RoutedEventArgs e) => Close();
 
         protected override void OnClosed(EventArgs e)
         {
